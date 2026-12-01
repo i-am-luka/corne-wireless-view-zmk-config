@@ -16,6 +16,12 @@
 };
 
 / {
+    behaviors {
+        bongo: bongo {
+            compatible = "zmk,behavior-bongo-sync";
+            #binding-cells = <0>;
+        };
+    };
     chosen {
         zephyr,display = &nice_view;
     };

@@ -20,41 +20,23 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 #include <zmk/split/bluetooth/peripheral.h>
 #include <zmk/usb.h>
 
+#include "../bongo_sync.h"
 #include "bongocatart.h"
 #include "peripheral_status.h"
 
 static sys_slist_t widgets = SYS_SLIST_STATIC_INIT(&widgets);
-static bool alternate_paw;
 
 struct peripheral_status_state {
     bool connected;
 };
 
 struct bongo_key_state {
-    bool pressed;
+    uint32_t taps;
 };
 
 static void draw_top(lv_obj_t *widget, lv_color_t cbuf[], const struct status_state *state) {
     lv_obj_t *canvas = lv_obj_get_child(widget, 0);
-    lv_draw_label_dsc_t icon_dsc;
-    lv_draw_label_dsc_t text_dsc;
-    lv_draw_rect_dsc_t background_dsc;
-
-    init_label_dsc(&icon_dsc, LVGL_FOREGROUND, &lv_font_montserrat_16,
-                   LV_TEXT_ALIGN_RIGHT);
-    init_label_dsc(&text_dsc, LVGL_FOREGROUND, &lv_font_unscii_8, LV_TEXT_ALIGN_LEFT);
-    init_rect_dsc(&background_dsc, LVGL_BACKGROUND);
-
-    lv_canvas_draw_rect(canvas, 0, 0, CANVAS_SIZE, CANVAS_SIZE, &background_dsc);
-    draw_battery(canvas, state);
-    lv_canvas_draw_text(canvas, 0, 0, CANVAS_SIZE, &icon_dsc,
-                        state->connected ? LV_SYMBOL_WIFI : LV_SYMBOL_CLOSE);
-
-    char battery_text[12] = {};
-    snprintf(battery_text, sizeof(battery_text), "RIGHT %d%%", state->battery);
-    lv_canvas_draw_text(canvas, 4, 25, 60, &text_dsc, battery_text);
-    lv_canvas_draw_text(canvas, 4, 39, 60, &text_dsc,
-                        state->connected ? "LINK: OK" : "LINK: WAIT");
+    draw_terminal_header(canvas, state->connected, state->battery);
     rotate_canvas(canvas, cbuf);
 }
 
@@ -79,7 +61,6 @@ static void draw_bottom(lv_obj_t *widget, lv_color_t cbuf[]) {
     init_label_dsc(&label_dsc, LVGL_FOREGROUND, &lv_font_montserrat_14,
                    LV_TEXT_ALIGN_CENTER);
     lv_canvas_draw_rect(canvas, 0, 0, CANVAS_SIZE, CANVAS_SIZE, &background_dsc);
-    lv_canvas_draw_text(canvas, 0, 7, CANVAS_SIZE, &label_dsc, "BONGO");
     rotate_canvas(canvas, cbuf);
 }
 
@@ -129,28 +110,37 @@ ZMK_DISPLAY_WIDGET_LISTENER(widget_peripheral_status, struct peripheral_status_s
                             connection_status_update_cb, connection_status_get_state)
 ZMK_SUBSCRIPTION(widget_peripheral_status, zmk_split_peripheral_status_changed);
 
+static void rest_bongo(struct k_work *work) {
+    struct zmk_widget_status *widget;
+    SYS_SLIST_FOR_EACH_CONTAINER(&widgets, widget, node) {
+        draw_bongo(widget->obj, widget->cbuf2, &bongo_resting);
+    }
+}
+K_WORK_DELAYABLE_DEFINE(bongo_rest_work, rest_bongo);
+
 static struct bongo_key_state bongo_key_get_state(const zmk_event_t *eh) {
-    const struct zmk_position_state_changed *event = as_zmk_position_state_changed(eh);
-    return (struct bongo_key_state){.pressed = event != NULL && event->state};
+    static uint32_t taps;
+    const struct zmk_position_state_changed *position = eh ? as_zmk_position_state_changed(eh) : NULL;
+    if ((position && position->state) || (eh && as_bongo_tap(eh))) { taps++; }
+    return (struct bongo_key_state){.taps = taps};
 }
 
 static void bongo_key_update_cb(struct bongo_key_state state) {
+    static uint32_t last_taps;
+    if (state.taps == last_taps) { return; }
+    last_taps = state.taps;
     struct zmk_widget_status *widget;
-    const lv_img_dsc_t *frame = &bongo_resting;
-
-    if (state.pressed) {
-        frame = alternate_paw ? &bongo_casualleft : &bongo_casualright;
-        alternate_paw = !alternate_paw;
-    }
-
+    const lv_img_dsc_t *frame = (state.taps & 1) ? &bongo_casualleft : &bongo_casualright;
     SYS_SLIST_FOR_EACH_CONTAINER(&widgets, widget, node) {
         draw_bongo(widget->obj, widget->cbuf2, frame);
     }
+    k_work_reschedule_for_queue(zmk_display_work_q(), &bongo_rest_work, K_MSEC(150));
 }
 
 ZMK_DISPLAY_WIDGET_LISTENER(widget_bongo_key, struct bongo_key_state, bongo_key_update_cb,
                             bongo_key_get_state)
 ZMK_SUBSCRIPTION(widget_bongo_key, zmk_position_state_changed);
+ZMK_SUBSCRIPTION(widget_bongo_key, bongo_tap);
 
 int zmk_widget_status_init(struct zmk_widget_status *widget, lv_obj_t *parent) {
     widget->obj = lv_obj_create(parent);

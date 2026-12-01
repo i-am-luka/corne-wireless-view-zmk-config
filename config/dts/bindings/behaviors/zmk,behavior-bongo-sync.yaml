@@ -1,0 +1,3 @@
+description: Display-only Bongo Cat tap received over the split connection
+compatible: "zmk,behavior-bongo-sync"
+include: zero_param.yaml
